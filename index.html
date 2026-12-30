@@ -1,0 +1,148 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>HörJourney</title><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><meta name="theme-color" content="#3f7d5a">
+<style>
+:root{color-scheme:light dark;--bg:#f6f6f3;--c:#fff;--t:#1d211e;--g:#3f7d5a}
+@media(prefers-color-scheme:dark){:root{--bg:#121412;--c:#1c1f1d;--t:#e8ebe8;--g:#7fc29b}}
+body{margin:0;padding:16px 16px 80px;background:var(--bg);color:var(--t);font:15px system-ui}
+.c{background:var(--c);border-radius:14px;padding:12px;margin:10px 0;box-shadow:0 1px 4px #0002;overflow-wrap:anywhere}
+input,select,textarea,button{font:inherit;color:var(--t);background:var(--c);border:1px solid #8885;border-radius:9px;padding:9px;margin:3px 0;box-sizing:border-box}
+input,textarea,label select{width:100%}button{color:var(--g)}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--c)}nav button{flex:1;border:0;font-size:12px}
+.b{height:7px;background:#8883;border-radius:4px}.b i{display:block;height:100%;background:var(--g);border-radius:4px}
+img{width:100%;border-radius:9px}small{opacity:.7}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;text-align:center}.cal button{padding:4px 0}.cal .on{background:#3f7d5a55}.ch{display:flex;align-items:flex-end;gap:2px;height:110px}.ch i{flex:1;background:var(--g);min-height:2px}
+nav{padding-bottom:env(safe-area-inset-bottom)}body{max-width:640px;margin:auto;padding-top:calc(16px + env(safe-area-inset-top));padding-bottom:90px}nav button{min-height:54px;padding:4px 0}
+</style>
+<div id="v"></div><nav id="n"></nav>
+<script>
+const $=id=>document.getElementById(id),V=$('v'),KEY='hj1';
+const TYPES=['Podcast','YouTube Video','Documentary','Vlog','Interview','News','Audiobook','Other'],ST=['Wishlist','Planned','In Progress','Completed','On Hold','Dropped'],PF=['YouTube','Spotify','Website','Other'];
+const fresh=()=>({items:[],sessions:[],goals:{day:60,week:420,month:1800,year:21900},timer:null});
+let D=fresh(),db;const bc=window.BroadcastChannel?new BroadcastChannel('hj'):null;
+const openDB=()=>new Promise((ok,no)=>{const r=indexedDB.open('hoerjourney',1);
+ // Future versions: only add stores or fields here, never delete them.
+ r.onupgradeneeded=()=>{for(const n of ['sessions','items','meta'])if(!r.result.objectStoreNames.contains(n))r.result.createObjectStore(n,{keyPath:'id'})};
+ r.onsuccess=()=>{r.result.onversionchange=()=>{r.result.close();location.reload()};ok(r.result)};r.onerror=()=>no(r.error)});
+const req=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+async function read(){const t=db.transaction(['sessions','items','meta']),[s,i,g,tm]=await Promise.all([t.objectStore('sessions').getAll(),t.objectStore('items').getAll(),t.objectStore('meta').get('goals'),t.objectStore('meta').get('timer')].map(req));
+ return{items:i.sort((a,b)=>a.added-b.added),sessions:s,goals:g?g.v:fresh().goals,timer:tm?tm.v:null}}
+function write(x,replace,old){return new Promise((ok,no)=>{const t=db.transaction(['sessions','items','meta'],'readwrite'),S=t.objectStore('sessions'),I=t.objectStore('items'),M=t.objectStore('meta');
+ t.oncomplete=()=>{bc&&bc.postMessage(1);ok()};t.onabort=t.onerror=()=>no(t.error);
+ try{if(replace){M.put({id:'undo',v:old});S.clear();I.clear()}
+ for(const i of x.items)I.put(i);
+ // add() refuses an existing id, so a saved session is never overwritten
+ for(const n of x.sessions){const r=S.add(n);r.onerror=e=>{if(r.error.name=='ConstraintError'){e.preventDefault();e.stopPropagation()}}}
+ M.put({id:'goals',v:x.goals});M.put({id:'timer',v:x.timer||null})}catch(e){t.abort();no(e)}})}
+let tab='Dashboard',q='',fs='',ft='',sort='added',from='',to='',year='';
+const save=()=>write(D).catch(()=>alert('NOT SAVED. Export a backup now.'));
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const day=(d=new Date)=>new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+const shift=(s,n)=>{const d=new Date(s+'T12:00');d.setDate(d.getDate()+n);return day(d)};
+const fmt=m=>Math.floor(m/60)+'h '+Math.round(m%60)+'m';
+const sum=a=>a.reduce((n,s)=>n+s.min,0);
+const item=id=>D.items.find(i=>i.id==id)||{};
+const of=i=>D.sessions.filter(s=>s.item==i.id);
+const pct=i=>i.status=='Completed'?100:i.dur?Math.min(100,sum(of(i))/i.dur*100):0;
+const bar=(label,v,max)=>`<div>${esc(label)} <small>${fmt(v)}${max?' / '+fmt(max):''}</small><div class="b"><i style="width:${max?Math.min(100,v/max*100):0}%"></i></div></div>`;
+const card=h=>`<div class="c">${h}</div>`;
+const opts=(a,v,all)=>(all?`<option value="">${all}</option>`:'')+a.map(x=>`<option ${x==v?'selected':''}>${x}</option>`).join('');
+const field=(id,label,v='',type='text')=>`<label>${label}<input id="${id}" type="${type}" value="${esc(v)}"></label>`;
+function streaks(ss){const d=[...new Set(ss.map(s=>s.date))].sort();let best=0,run=0,p;for(const x of d){run=p&&shift(p,1)==x?run+1:1;best=Math.max(best,run);p=x}
+ const t=day();return{best,cur:p==t||p==shift(t,-1)?run:0,days:d.length}}
+function ranking(ss,f){const m={};for(const s of ss){const k=f(s);if(k)m[k]=(m[k]||0)+s.min}
+ return Object.entries(m).sort((a,b)=>b[1]-a[1]).slice(0,3).map(e=>esc(e[0])+' ('+fmt(e[1])+')').join(', ')||'–'}
+const row=s=>{const i=item(s.item);return card(`<b>${esc(i.title)}</b><br><small>${s.date} ${s.start||''} · ${fmt(s.min)} · ${i.type} · ${i.platform}</small><br>${esc(s.note)}`)};
+const itemCard=i=>card(`${i.thumb?`<img src="${esc(i.thumb)}" onerror="this.remove()">`:''}<b>${esc(i.title)}</b><br><small>${esc(i.creator)} · ${i.type} · ${i.status} · ${Math.round(pct(i))}%</small><div class="b"><i style="width:${pct(i)}%"></i></div><button onclick="edit('${i.id}')">Open</button> <button onclick="start('${i.id}')">▶ Timer</button> <button onclick="manual('${i.id}')">+ Session</button>`);
+function timerCard(){const t=D.timer;if(!t)return'';return card(`<b>${esc(item(t.item).title)}</b><h2 id="clock"></h2><button onclick="toggle()">${t.since?'Pause':'Resume'}</button> <button onclick="stop()">Stop & save</button>`)}
+const elapsed=()=>D.timer.acc+(D.timer.since?Date.now()-D.timer.since:0);
+function tick(){const c=$('clock');if(c&&D.timer){const s=Math.floor(elapsed()/1000);c.textContent=[s/3600,s/60%60,s%60].map(n=>String(Math.floor(n)).padStart(2,'0')).join(':')}}
+function start(id){if(D.timer)return alert('Stop the current session first');const i=item(id);D.timer={item:id,acc:0,since:Date.now(),date:day(),start:new Date().toTimeString().slice(0,5)};if(i.status!='Completed')i.status='In Progress';save();go('Dashboard')}
+function toggle(){const t=D.timer;if(t.since){t.acc=elapsed();t.since=0}else t.since=Date.now();save();render()}
+function stop(){const t=D.timer,min=Math.round(elapsed()/6000)/10;if(min<.1&&!confirm('Under 6 seconds. Discard?'))return;if(min>=.1)D.sessions.push({id:Date.now()+'',item:t.item,date:t.date,start:t.start,min,note:prompt('Session notes (optional)')||''});D.timer=null;save();render()}
+function manual(id){V.innerHTML=card(`<b>${esc(item(id).title)}</b>${field('d','Date',day(),'date')}${field('s','Start (optional)','','time')}${field('m','Minutes','','number')}${field('o','Notes')}<button onclick="addSession('${id}')">Save session</button>`)}
+function addSession(id){const min=+$('m').value,date=$('d').value;if(!(min>0&&min<=1440)||!date||date>day())return alert('Enter a valid date and minutes');
+ if(D.sessions.some(s=>s.item==id&&s.date==date&&s.min==min&&(s.start||'')==$('s').value)&&!confirm('Same session exists. Save again?'))return;
+ D.sessions.push({id:Date.now()+'',item:id,date,start:$('s').value,min,note:$('o').value});save();go('History')}
+const NOTES={vocab:'Vocabulary',expr:'Useful expressions',sent:'Interesting sentences',notes:'General notes'};
+function edit(id,pre={}){const i={type:'Podcast',status:'Planned',platform:'Other',...(id?item(id):pre)},ss=id?of(i).map(s=>s.date).sort():[];
+ V.innerHTML=card(field('title','Title',i.title)+field('creator','Creator / channel',i.creator)+field('url','URL',i.url)+field('thumb','Thumbnail URL',i.thumb)+field('dur','Duration (minutes)',i.dur,'number')+field('tags','Tags (A2, B1, News…)',i.tags)+field('level','Difficulty',i.level)+
+ `<select id="type">${opts(TYPES,i.type)}</select><select id="platform">${opts(PF,i.platform)}</select><select id="status">${opts(ST,i.status)}</select>`+
+ Object.entries(NOTES).map(([k,l])=>`<label>${l}<textarea id="${k}">${esc(i[k])}</textarea></label>`).join('')+
+ `<button onclick="put('${id||''}')">Save</button>`+(id?` <button onclick="del('${id}')">Delete</button>${i.url?` <a target="_blank" rel="noopener" href="${esc(/^https?:/i.test(i.url)?i.url:'#')}">Open link</a>`:''}<br><small>${ss.length} sessions · ${fmt(sum(of(i)))} · first ${ss[0]||'–'} · last ${ss.at(-1)||'–'} · completed ${i.done||'–'}</small>`:''))}
+function put(id){const i=id?item(id):{id:Date.now()+'',added:Date.now()};for(const k of ['title','creator','url','thumb','tags','level','type','platform','status',...Object.keys(NOTES)])i[k]=$(k).value.trim();
+ i.dur=+$('dur').value||0;i.title=i.title||i.url;if(!i.title)return alert('Enter a title or URL');i.done=i.status=='Completed'?i.done||day():'';if(!id)D.items.push(i);save();go('Library')}
+function del(id){if(confirm('Remove from library? Its listening history is kept.')){item(id).gone=true;save();go('Library')}}
+function shared(text,subject){const url=(text.match(/https?:\/\/\S+/)||[''])[0],yt=url.match(/(?:youtu\.be\/|[?&]v=|shorts\/|live\/)([\w-]{11})/);
+ edit('',{url,title:subject||text.replace(url,'').trim(),platform:/youtu/.test(url)?'YouTube':/spotify/.test(url)?'Spotify':url?'Website':'Other',type:yt?'YouTube Video':'Podcast',thumb:yt?`https://img.youtube.com/vi/${yt[1]}/mqdefault.jpg`:''})}
+function list(){const f={added:(a,b)=>b.added-a.added,title:(a,b)=>a.title.localeCompare(b.title),duration:(a,b)=>b.dur-a.dur,completed:(a,b)=>(b.done||'').localeCompare(a.done||'')};
+ $('l').innerHTML=D.items.filter(i=>!i.gone&&(!fs||i.status==fs)&&(!ft||i.type==ft||i.platform==ft)&&[i.title,i.creator,i.tags].join(' ').toLowerCase().includes(q.toLowerCase())).sort(f[sort]).map(itemCard).join('')||card('Nothing here yet.')}
+let mode='Month',cur=day(),grain='Monthly';
+function move(n){if(mode=='Month'){const d=new Date(cur.slice(0,7)+'-01T12:00');d.setMonth(d.getMonth()+n);cur=day(d)}else cur=shift(cur,mode=='Week'?n*7:n);render()}
+const chart=a=>{const max=Math.max(1,...a.map(x=>x[1]));return`<div class="ch">${a.map(([l,v])=>`<i title="${l}" style="height:${v/max*100}%" onclick="this.parentNode.nextSibling.textContent='${l}: ${fmt(v)}'"></i>`).join('')}</div><small>Tap a bar for details</small>`};
+function series(S){const m={};for(const s of S){const k=grain=='Daily'?s.date:grain=='Weekly'?shift(s.date,-((new Date(s.date+'T12:00').getDay()+6)%7)):s.date.slice(0,grain=='Monthly'?7:4);m[k]=(m[k]||0)+s.min}
+ const keys=Object.keys(m).sort();if(!keys.length)return[];const out=[],end=keys.at(-1);
+ if(grain=='Daily'||grain=='Weekly'){for(let k=keys[0];k<=end;k=shift(k,grain=='Daily'?1:7))out.push([k,m[k]||0])}else for(const k of keys)out.push([k,m[k]]);return out.slice(-26)}
+const stat=y=>{const S=D.sessions.filter(s=>s.date.startsWith(y));return{min:sum(S),n:S.length,days:streaks(S).days,done:D.items.filter(i=>i.done&&i.done.startsWith(y)).length}};
+const months=y=>Array.from({length:12},(_,i)=>sum(D.sessions.filter(s=>s.date.startsWith(y+'-'+String(i+1).padStart(2,'0')))));
+function report(y){const S=D.sessions.filter(s=>s.date.startsWith(y)),a=stat(y),k=streaks(S),M=months(y),n=y<day().slice(0,4)?Math.round((new Date(+y+1,0,1)-new Date(+y,0,1))/864e5):Math.round((new Date(day())-new Date(y+'-01-01'))/864e5)+1,
+ t=f=>{const m={};for(const x of S){const k=f(x);if(k)m[k]=(m[k]||0)+x.min}return Object.keys(m).sort((p,q)=>m[q]-m[p])[0]||'–'},done=x=>D.items.filter(i=>i.type==x&&i.done&&i.done.startsWith(y)).length;
+ const lines=['My Listening Year '+y,'Total listening: '+fmt(a.min),'Sessions: '+a.n,'Listening days: '+a.days,'Average per calendar day: '+fmt(a.min/n),'Longest streak: '+k.best+' days','Longest session: '+fmt(Math.max(0,...S.map(s=>s.min))),
+ 'Completed podcasts: '+done('Podcast'),'Completed videos: '+done('YouTube Video'),'Completed documentaries: '+done('Documentary'),
+ 'Most listened podcast: '+t(s=>item(s.item).type=='Podcast'&&item(s.item).title),'Most watched YouTube channel: '+t(s=>item(s.item).platform=='YouTube'&&item(s.item).creator),
+ 'Favorite category: '+t(s=>item(s.item).type),'Most active month: '+y+'-'+String(M.indexOf(Math.max(...M))+1).padStart(2,'0')];
+ return lines}
+function pdf(y){Android.pdf('HoerJourney-'+y+'.pdf',JSON.stringify(report(y)),JSON.stringify(months(y)))}
+const views={
+Dashboard(){const t=day(),S=D.sessions,k=streaks(S),mon=shift(t,-((new Date().getDay()+6)%7)),since=d=>sum(S.filter(s=>s.date>=d)),week=[6,5,4,3,2,1,0].map(n=>shift(t,-n)),per=week.map(d=>sum(S.filter(s=>s.date==d))),max=Math.max(...per,1),live=D.items.filter(i=>!i.gone),
+ first=S.map(s=>s.date).sort()[0],span=first?Math.round((new Date(t)-new Date(first))/864e5)+1:1,done=live.filter(i=>i.status=='Completed');
+ return timerCard()+`<button onclick="edit('')">+ Quick add</button>`+card(bar('Today',since(t),D.goals.day)+bar('This week',since(mon),D.goals.week)+bar('This month',since(t.slice(0,8)+'01'),D.goals.month)+bar('This year',since(t.slice(0,4)),D.goals.year))+
+ card(`Total ${fmt(sum(S))} · Daily average ${fmt(sum(S)/span)}<br>Items ${live.length} · Podcasts done ${done.filter(i=>i.type=='Podcast').length} · Videos done ${done.filter(i=>i.type=='YouTube Video').length}<br>Streak ${k.cur} days · Longest ${k.best}`)+
+ card('Last 7 days'+week.map((d,n)=>bar(d.slice(5),per[n],max).replace(/ \/ [^<]*/,'')).join(''))+
+ [['In progress',live.filter(i=>i.status=='In Progress')],['Recently added',[...live].reverse()],['Recently completed',done.sort((a,b)=>b.done.localeCompare(a.done))]].map(([h,a])=>a.length?`<h3>${h}</h3>`+a.slice(0,3).map(itemCard).join(''):'').join('')},
+Library(){return`<button onclick="edit('')">+ Add content</button><input placeholder="Search title, creator, tag" value="${esc(q)}" oninput="q=this.value;list()"><select onchange="fs=this.value;list()">${opts(ST,fs,'All statuses')}</select><select onchange="ft=this.value;list()">${opts([...TYPES,...PF.slice(0,3)],ft,'All types & platforms')}</select><select onchange="sort=this.value;list()">${opts(['added','title','duration','completed'],sort)}</select><div id="l"></div>`},
+History(){const d=new Date(cur+'T12:00'),mon=shift(cur,-((d.getDay()+6)%7)),m=cur.slice(0,7),all=D.sessions.filter(s=>!ft||item(s.item).type==ft),at=x=>sum(all.filter(s=>s.date==x));
+ const inside={Day:s=>s.date==cur,Week:s=>s.date>=mon&&s.date<=shift(mon,6),Month:s=>s.date.startsWith(m),Range:s=>(!from||s.date>=from)&&(!to||s.date<=to)}[mode];
+ const a=all.filter(inside).sort((a,b)=>(b.date+b.start).localeCompare(a.date+a.start));
+ let h=['Day','Week','Month','Range'].map(x=>`<button onclick="mode='${x}';render()">${x==mode?'● ':''}${x}</button>`).join('')+`<select onchange="ft=this.value;render()">${opts(TYPES,ft,'All types')}</select>`;
+ if(mode=='Range')h+=`<label>From<input type="date" value="${from}" onchange="from=this.value;render()"></label><label>To<input type="date" value="${to}" onchange="to=this.value;render()"></label>`;
+ else h+=`<div><button onclick="move(-1)">‹</button> <b>${mode=='Month'?m:mode=='Week'?mon+' – '+shift(mon,6):cur}</b> <button onclick="move(1)">›</button></div>`;
+ if(mode=='Month'){const lead=(new Date(m+'-01T12:00').getDay()+6)%7,n=new Date(d.getFullYear(),d.getMonth()+1,0).getDate();
+  h+='<div class="cal">'+['M','T','W','T','F','S','S'].map(x=>`<small>${x}</small>`).join('')+'<span></span>'.repeat(lead)+Array.from({length:n},(_,i)=>{const x=m+'-'+String(i+1).padStart(2,'0'),v=at(x);return`<button class="${v?'on':''}" onclick="cur='${x}';mode='Day';render()">${i+1}<br><small>${v?Math.round(v)+'m':'·'}</small></button>`}).join('')+'</div>'}
+ if(mode=='Week')h+=card(chart([0,1,2,3,4,5,6].map(i=>[shift(mon,i).slice(5),at(shift(mon,i))])));
+ return h+card(`${a.length} sessions · ${fmt(sum(a))}`)+(a.map(row).join('')||card('No sessions in this period.'))},
+Statistics(){const years=[...new Set(D.sessions.map(s=>s.date.slice(0,4)))].sort().reverse(),S=D.sessions.filter(s=>s.date.startsWith(year)),k=streaks(S),long=Math.max(0,...S.map(s=>s.min)),
+ done=t=>D.items.filter(i=>i.type==t&&i.done&&i.done.startsWith(year)).length,months={};S.forEach(s=>months[s.date.slice(0,7)]=(months[s.date.slice(0,7)]||0)+s.min);const mx=Math.max(1,...Object.values(months));
+ return`<select onchange="year=this.value;render()">${opts(years,year,'All time')}</select>`+(S.length?card(`<b>${year?'My Listening Year '+year:'All time'}</b><br>${fmt(sum(S))} · ${S.length} sessions · ${k.days} active days<br>Average per active day ${fmt(sum(S)/k.days)} · per session ${fmt(sum(S)/S.length)}<br>Longest session ${fmt(long)} · Longest streak ${k.best}<br>Completed: ${D.items.filter(i=>i.done&&i.done.startsWith(year)).length} (podcasts ${done('Podcast')}, videos ${done('YouTube Video')}, documentaries ${done('Documentary')})`)+
+ card(`Top content: ${ranking(S,s=>item(s.item).title)}<br>Top creators: ${ranking(S,s=>item(s.item).creator)}<br>Categories: ${ranking(S,s=>item(s.item).type)}<br>Platforms: ${ranking(S,s=>item(s.item).platform)}<br>Best weekday: ${ranking(S,s=>new Date(s.date+'T12:00').toLocaleDateString('en',{weekday:'long'}))}`)+
+ card(`<select onchange="grain=this.value;render()">${opts(['Daily','Weekly','Monthly','Yearly'],grain)}</select>`+chart(series(S)))+(year?card(report(year).map(esc).join('<br>')+`<br><button onclick="pdf('${year}')">Export PDF</button>`):card('Choose a year to see its report and export a PDF.'))+card('Year by year'+[...years].reverse().map((y,i,a)=>{const c=stat(y),p=i?stat(a[i-1]).min:0;return`<p><b>${y}</b> ${fmt(c.min)}${p?` (${c.min>=p?'+':''}${Math.round((c.min/p-1)*100)}% vs ${a[i-1]})`:''}<br><small>${c.n} sessions · ${c.days} days · ${c.done} completed</small></p>`}).join('')):card('No listening data yet.'))},
+Settings(){const h=sum(D.sessions)/60,b=streaks(D.sessions).best,done=D.items.filter(i=>i.status=='Completed').length;
+ const got=[...[1,10,50,100].map(n=>[n+' hours',h>=n]),['7-day streak',b>=7],['30-day streak',b>=30],['100 items completed',done>=100]];
+ return card('Goals (minutes)'+Object.keys(D.goals).map(k=>`<label>Per ${k}<input type="number" value="${D.goals[k]}" onchange="D.goals['${k}']=+this.value;save()"></label>`).join(''))+card('Achievements<br>'+got.map(([n,u])=>(u?'✅ ':'🔒 ')+n).join('<br>'))+
+ card(`<button onclick="Android.save('hoerjourney-${day()}.json',JSON.stringify(D))">Export full backup</button> <button onclick="csv()">Export CSV</button><label>Restore backup<input type="file" onchange="restore(this.files[0])"></label><button onclick="undo()">Undo last restore</button>`)}};
+function csv(){const c=v=>'"'+String(v??'').replace(/^[=+\-@]/,"'$&").replace(/"/g,'""')+'"';Android.save('history.csv','Date,Start,Title,Type,Platform,Minutes,Notes\n'+D.sessions.map(s=>{const i=item(s.item);return[s.date,s.start,i.title,i.type,i.platform,s.min,s.note].map(c).join()}).join('\n'))}
+async function apply(text){let x;try{x=JSON.parse(text);if(!Array.isArray(x.items)||!x.items.every(i=>i.id)||!Array.isArray(x.sessions)||!x.goals||!x.sessions.every(s=>s.id&&s.item&&/^\d{4}-\d\d-\d\d$/.test(s.date)&&s.min>0))throw 0}catch(e){return alert('Not a valid backup')}
+ if(!confirm(`Replace current data (${D.sessions.length} sessions) with this copy (${x.sessions.length} sessions)?`))return;x.timer=null;
+ try{await write(x,true,JSON.stringify(D));D=await read();render()}catch(e){alert('Restore failed. Nothing changed.')}}
+async function restore(f){await apply(await f.text())}
+async function undo(){const u=await req(db.transaction('meta').objectStore('meta').get('undo'));u?apply(u.v):alert('No earlier restore to undo')}
+function download(name,data,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type}));a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),6e4)}
+function makePdf(lines,M){const c=document.createElement('canvas');c.width=1190;c.height=1684;const g=c.getContext('2d');g.scale(2,2);g.fillStyle='#fff';g.fillRect(0,0,595,842);g.fillStyle='#000';let y=60;
+ lines.forEach((l,i)=>{g.font=(i?'13':'bold 22')+'px sans-serif';g.fillText(l,40,y,515);y+=i?22:40});const max=Math.max(1,...M);g.font='11px sans-serif';
+ M.forEach((v,i)=>{const x=45+i*43;g.fillStyle='#3f7d5a';g.fillRect(x,760-v/max*150,28,v/max*150);g.fillStyle='#000';g.fillText('JFMAMJJASOND'[i],x+10,778)});
+ const img=atob(c.toDataURL('image/jpeg',.92).split(',')[1]),draw='q 595 0 0 842 0 0 cm /I Do Q';
+ const objs=['<</Type/Catalog/Pages 2 0 R>>','<</Type/Pages/Kids[3 0 R]/Count 1>>','<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</XObject<</I 4 0 R>>>>/Contents 5 0 R>>',
+ `<</Type/XObject/Subtype/Image/Width 1190/Height 1684/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${img.length}>>stream\n${img}\nendstream`,`<</Length ${draw.length}>>stream\n${draw}\nendstream`];
+ let p='%PDF-1.4\n';const off=objs.map((o,i)=>{const at=p.length;p+=`${i+1} 0 obj\n${o}\nendobj\n`;return at});const x=p.length;
+ p+='xref\n0 6\n0000000000 65535 f \n'+off.map(o=>String(o).padStart(10,'0')+' 00000 n \n').join('')+`trailer\n<</Size 6/Root 1 0 R>>\nstartxref\n${x}\n%%EOF`;
+ return Uint8Array.from(p,ch=>ch.charCodeAt(0))}
+const Android={save:(n,t)=>download(n,t,n.endsWith('.csv')?'text/csv':'application/json'),pdf:(n,l,m)=>download(n,makePdf(JSON.parse(l),JSON.parse(m)),'application/pdf')};
+function render(){V.innerHTML=`<h2>${tab}</h2>`+views[tab]();if(tab=='Library')list();tick()}
+function go(t){tab=t;ft='';render();scrollTo(0,0)}
+(async()=>{try{db=await openDB();D=await read()}catch(e){V.innerHTML='Your database could not be opened. Do not clear site data. Close other tabs and reload.';return}
+ $('n').innerHTML=Object.keys(views).map(t=>`<button onclick="go('${t}')">${t.replace('My ','')}</button>`).join('');
+ setInterval(tick,1000);render();document.addEventListener('visibilitychange',tick);
+ if(bc)bc.onmessage=async()=>{D=await read();if(!$('title')&&!$('m'))render()};
+ navigator.storage&&navigator.storage.persist&&navigator.storage.persist();
+ const P=new URLSearchParams(location.search),t=P.get('text')||'',u=P.get('url')||'',n=P.get('title')||'';
+ if(t||u){history.replaceState(null,'',location.pathname);shared(t.includes(u)?t:t+' '+u,n)}
+ if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js')})();
+</script>
